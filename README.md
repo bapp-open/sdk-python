@@ -3,6 +3,8 @@
 Official Python client for the [BAPP Auto API](https://www.bapp.ro). Provides a
 simple, consistent interface for authentication, entity CRUD, and task execution.
 
+Verifying signed embed tokens needs the `embed` extra (`pip install "bapp-api-client[embed]"`); everything else, flow webhooks included, works without it.
+
 ## Getting Started
 
 ### 1. Install
@@ -192,6 +194,95 @@ Some tasks run asynchronously on the server. When triggered, they return an `id`
 that can be polled via `bapp_framework.taskdata`. Use `run_task_async()` to
 handle this automatically — it polls until `finished` is `true` and returns the
 final task data (which includes a `file` URL when the task produces a download).
+
+## Signed embeds and flow webhooks
+
+BAPP can open a page of your platform in a dialog (an iframe) and hand it a
+short-lived signed token: a JWT with `typ` `bapp-embed+jwt`, signed with ES256,
+valid for at most 5 minutes. Verify it **on your server only**; the page in the
+browser just passes the token on to your server.
+
+- `issuer` defaults to `https://panel.bapp.ro/api`;
+  give it explicitly as the API address of the project you serve.
+- The keys come only from `{issuer}/.well-known/jwks.json` (cached in memory for
+  5 minutes; an unknown `kid` refetches at most once a minute). The `jku`, `x5u`,
+  `jwk` and `x5c` headers of the token are ignored, and so is its `iss` as a key
+  address.
+- `audience` is your origin and must match exactly: write it as the browser's
+  `location.origin` gives it (lowercase scheme and host, the port only when it is
+  not the default one, no path); a trailing slash is not needed.
+- `tenants` is required: the tenant ids (strings) you accept, or the "any tenant"
+  constant, said explicitly. An empty list accepts none.
+- A verified token gives `tenant`, `sub`, `email`, `email_verified`, `data`,
+  `jti` and `exp`. A token that fails is refused with one of these error codes:
+  `malformed`, `unsupported_alg`, `bad_typ`, `unknown_kid`, `bad_signature`,
+  `expired`, `not_yet_valid`, `bad_issuer`, `bad_audience`, `bad_tenant`,
+  `replayed`, `jwks_unavailable`.
+
+Rules:
+
+1. `data` is what a flow of company `tenant` said, nothing more.
+2. Identify people by (the issuer you configured, `tenant`, `sub`), never by email. An email with `email_verified: false` proves nothing.
+3. Exchange the token at once for your own session; do not store or reuse it.
+   Use the `jti` hook of the verification (shown in the example below) to refuse
+   a second use of the same token.
+
+Install the `embed` extra; it adds `cryptography`, needed only to verify
+(signing and sending webhooks work without it):
+
+```bash
+pip install "bapp-api-client[embed]"
+```
+
+```python
+from bapp_api_client.embed import (
+    ANY_TENANT, EmbedVerifyError, send_flow_webhook, verify_embed_token,
+)
+
+try:
+    claims = verify_embed_token(
+        token,
+        audience="https://editor.exemplu.ro",  # your origin
+        tenants=["42"],                        # or ANY_TENANT, said explicitly
+        issuer="https://exemplu.ro/api",       # the API address of the project you serve
+        on_jti=remember_once,                  # (jti, exp) -> False when already used
+    )
+except EmbedVerifyError as err:
+    ...  # refuse the request; err.code says why
+# claims.tenant, claims.sub, claims.email, claims.email_verified,
+# claims.data, claims.jti, claims.exp
+
+# Start a flow: the body is posted exactly as signed
+result = send_flow_webhook(
+    "https://exemplu.ro/api/flow-hook/<tenant>/<flow>/", secret, body,
+)
+# result.status, result.body (decoded JSON or None), result.idempotency_key
+```
+
+### Flow webhooks
+
+A BAPP flow can start from a webhook. The address and the secret come from BAPP
+(the flow action "Arată secretul webhook", "Show webhook secret"). The body is
+signed byte for byte (HMAC-SHA256 with the `X-Bapp-Timestamp`,
+`X-Bapp-Idempotency-Key` and `X-Bapp-Signature` headers) and exactly those bytes
+are posted.
+
+- No API credentials are sent (no `Authorization`, no cookies, no tenant or app
+  headers) with the default client: the signature is the only authentication. A
+  client or session you pass in keeps its own settings, so it must carry no
+  credentials.
+- Retries (transport errors, 429, 500, 502, 503, 504) keep the same idempotency
+  key, so the flow runs once; pass your own key to retry the same event later.
+- A request repeated with an idempotency key that was already received is answered
+  `200` with `{"status": "duplicate"}` and no `run_id`.
+- Leave the key unset to get a generated one. An explicitly empty key (`""`) is
+  sent as given, except in Go, where an empty `IdempotencyKey` counts as unset and
+  a key is generated. With an empty key BAPP deduplicates only on the timestamp
+  and the body; each retry is signed again with the current time, so retries are
+  in practice not deduplicated.
+- The send helper does not check the address. Before sending to an address
+  received through `data`, check that its host is the host of the issuer you
+  configured, so that a flow author cannot point your server at another host.
 
 ## License
 

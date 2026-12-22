@@ -65,6 +65,12 @@ client.tenant = "2"
 client.app = "wms"
 ```
 
+### Redirects
+
+A redirect is followed only to the same scheme, host and port, or from `http` to
+`https` on the same host (ports 80 and 443). Any other redirect is an error and
+nothing is sent to the other host: set `host` to the final address of the API.
+
 ## API Reference
 
 ### Client options

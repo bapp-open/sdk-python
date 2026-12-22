@@ -97,6 +97,42 @@ def _file_part(key, value):
     return (filename, value, _guess_content_type(filename))
 
 
+def _origin(url):
+    """The scheme, host and port of a URL, with the default port filled in."""
+    parts = urllib.parse.urlsplit(url)
+    port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+    return parts.scheme, parts.hostname, port
+
+
+def _redirect_allowed(source, target):
+    """Whether a redirect may be followed: to the same scheme, host and port, or
+    from http on port 80 to https on port 443 of the same host."""
+    source, target = _origin(source), _origin(target)
+    host = source[1]
+    return source == target or (
+        source == ("http", host, 80) and target == ("https", host, 443)
+    )
+
+
+class _Session(requests.Session):
+    """A session that follows only the redirects of :func:`_redirect_allowed`.
+
+    ``requests`` removes ``Authorization`` when the host changes, but sends every
+    other header (the tenant, the app) and, on 307 and 308, the body.
+    """
+
+    def rebuild_auth(self, prepared_request, response):
+        # Called for each redirect, before the next request is sent.
+        if not _redirect_allowed(response.request.url, prepared_request.url):
+            raise requests.exceptions.RequestException(
+                "refused a redirect to %s://%s:%s: only redirects to the same scheme, "
+                "host and port, or from http to https on the same host, are followed"
+                % _origin(prepared_request.url),
+                response=response,
+            )
+        super().rebuild_auth(prepared_request, response)
+
+
 class PagedList(list):
     """A list of results with pagination metadata.
 
@@ -123,6 +159,11 @@ class BappApiClient:
         host: Base URL of the API.
         tenant: Default tenant ID sent as ``x-tenant-id`` header.
         app: Default app slug sent as ``x-app-slug`` header.
+
+    Redirects are followed only to the same scheme, host and port, or from
+    ``http`` to ``https`` on the same host (ports 80 and 443); any other redirect
+    raises ``requests.exceptions.RequestException`` and nothing is sent to the
+    other host.
     """
 
     def __init__(
@@ -142,7 +183,7 @@ class BappApiClient:
         self.user_agent = user_agent
         self._timeout = timeout
         self._max_retries = max_retries
-        self._session = requests.Session()
+        self._session = _Session()
         if bearer:
             self._session.headers["Authorization"] = f"Bearer {bearer}"
         elif token:

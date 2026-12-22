@@ -1,6 +1,8 @@
 """BAPP Auto API Client for Python."""
 
 import io
+import mimetypes
+import os
 import random
 import time
 import urllib.parse
@@ -20,6 +22,79 @@ def _has_files(data):
         if isinstance(v, tuple) and len(v) >= 2:
             return True
     return False
+
+
+# Extensions of common uploads and the content type sent for each. The same
+# table is in every BAPP SDK, so a file gets the same type whatever sends it.
+_CONTENT_TYPES = {
+    ".avif": "image/avif",
+    ".bmp": "image/bmp",
+    ".csv": "text/csv",
+    ".doc": "application/msword",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".gif": "image/gif",
+    ".gz": "application/gzip",
+    ".heic": "image/heic",
+    ".heif": "image/heif",
+    ".htm": "text/html",
+    ".html": "text/html",
+    ".ico": "image/vnd.microsoft.icon",
+    ".jpeg": "image/jpeg",
+    ".jpg": "image/jpeg",
+    ".json": "application/json",
+    ".m4a": "audio/mp4",
+    ".mov": "video/quicktime",
+    ".mp3": "audio/mpeg",
+    ".mp4": "video/mp4",
+    ".ogg": "audio/ogg",
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".ppt": "application/vnd.ms-powerpoint",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".svg": "image/svg+xml",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+    ".txt": "text/plain",
+    ".wav": "audio/wav",
+    ".webm": "video/webm",
+    ".webp": "image/webp",
+    ".xls": "application/vnd.ms-excel",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".xml": "application/xml",
+    ".zip": "application/zip",
+}
+
+
+def _guess_content_type(filename):
+    """Content type for a file name, from its extension: the table above first,
+    then what the standard library knows on this machine."""
+    ext = os.path.splitext(str(filename or ""))[1].lower()
+    if not ext:
+        return "application/octet-stream"
+    guessed = _CONTENT_TYPES.get(ext) or mimetypes.guess_type("file" + ext)[0]
+    return guessed or "application/octet-stream"
+
+
+def _file_part(key, value):
+    """Return ``value`` as the ``(filename, fileobj, content_type, ...)`` tuple
+    sent for field ``key``. A content type given in the tuple is kept; without
+    one it is guessed from the file name, so a file never goes without it. A
+    tuple without a file name is not a file and is left as it is."""
+    if isinstance(value, tuple):
+        if len(value) >= 3 and value[2]:
+            content_type = str(value[2])
+            if "\r" in content_type or "\n" in content_type:
+                raise ValueError("content type with a line break: %r" % content_type)
+            return value
+        if not value[0]:
+            return value
+        return (value[0], value[1], _guess_content_type(value[0])) + tuple(value[3:])
+    name = getattr(value, "name", None)
+    if isinstance(name, str) and name and name[0] != "<" and name[-1] != ">":
+        filename = os.path.basename(name)
+    else:
+        filename = key
+    return (filename, value, _guess_content_type(filename))
 
 
 class PagedList(list):
@@ -93,10 +168,12 @@ class BappApiClient:
             files = {}
             data = {}
             for k, v in json.items():
-                if isinstance(v, (io.IOBase, bytes, bytearray)) or hasattr(v, "read"):
-                    files[k] = v
-                elif isinstance(v, tuple) and len(v) >= 2:
-                    files[k] = v
+                if (
+                    isinstance(v, (io.IOBase, bytes, bytearray))
+                    or hasattr(v, "read")
+                    or (isinstance(v, tuple) and len(v) >= 2)
+                ):
+                    files[k] = _file_part(k, v)
                 else:
                     data[k] = v
             kwargs["files"] = files

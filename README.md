@@ -117,7 +117,9 @@ When data contains file objects, the client automatically switches from JSON to
 `multipart/form-data`. Mix regular fields and files in the same call:
 
 ```python
-# File objects, byte strings, or tuples (filename, file) are auto-detected
+# File objects, byte strings, or tuples (filename, file) are auto-detected.
+# The content type of a file is guessed from its name (report.pdf gives
+# application/pdf; application/octet-stream when the name says nothing).
 client.create("myapp.document", {
     "name": "Report",
     "file": open("report.pdf", "rb"),
